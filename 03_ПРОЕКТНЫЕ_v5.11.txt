@@ -1,0 +1,11 @@
+[v5.11|14.08.2026|ГИП|ИИ]
+1.ОБЪЕКТ; 2.ИЕРАРХИЯ; 3.ИНТЕГРАЦИЯ ЭО/ЭМ.
+РАЗД.7 VBA: лист «Свод_щиты»; строгая форма; Justify в отчёте. 7.1 диапазоны
+   (PanelName,AV_VRU,AV_Shield,Nom_A,I_Rasch,Shema,Spec,Plan,TipShield,Justify).
+7.2 Svod_Shchity() сборка A-G + проверка I_Rasch>Nom_A. 7.3 Import_Patch(txt).
+7.4 сквозные формулы+ячейки-проверки. 7.5 Proverka_Celostnosti().
+[коды — как в выдаче v5.2]
+РАЗД.8 ЛОГ В ОБЛАКО: JSON LOG_<щит>_<дата>_v<сборка>; logs/; состав TRACE+метаданные+
+   метрики T2+T5+хэш+дословный запрос. A) GitHub Actions (log_receiver.yml, PAT сессионно);
+   B) Contents API; C) полуавто (резерв); D) внешний сервис (отложен, РН-01). Токен не
+   вшивается (К-039).

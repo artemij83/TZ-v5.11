@@ -1,0 +1,140 @@
+"""PYTHON_БАЛАНСИРОВКА v5.7 (системный файл, формат txt)
+Назначение: Балансировка фаз (Стратегии A-F) + расчёт ΔU для всех линий.
+ТЕЛО = оригинал v4.8-OPT FINAL + встраивания R1–R5 (v5.0). Владелец: ТЗ «Приморская».
+============================================================
+ВАЖНО (К-063): ЭТО АЛГОРИТМ ДЛЯ ИИ, НЕ САМОДОСТАТОЧНАЯ ПРОГРАММА.
+Выполняется ИИ в Code Interpreter ПОСЛЕ того, как пользователь приложил схему щита и ИИ распознал линии (ЯДРО п.4, МЕТОДИКА 26) и сформировал INPUT_DATA/LINE_DATA из ПОДТВЕРЖДЁННОЙ таблицы. Пустые INPUT_DATA/LINE_DATA в комплекте — ШТАТНОЕ СОСТОЯНИЕ. ЗАПРЕЩЕНО: генерировать тестовые данные из каталога/экспликации; изменять логику; удалять проверки; считать «в уме».
+Версионирование: 10_РЕЕСТР; STOP 86 = «рабочая копия ≠ хэшу версии ТЗ»."""
+
+import json, math
+
+# ============ ВХОДНЫЕ ДАННЫЕ (заполняются ИИ из подтверждённой таблицы) ============
+# INPUT_DATA: {"id","I","L","cos_phi","r0","x0","U","dU_limit","is_3phase","phase_priority","phase_ban"}
+INPUT_DATA = []
+# LINE_DATA: {"id","I","L","cos_phi","r0","x0","U","is_3phase","dU_limit"}
+LINE_DATA = []
+
+I_NOM_VRU = 250  # номинал вводного АВ ВРУ (из расчёта)
+T_CABLE = 50     # расчётная температура жилы, °C (k=1,12 по КОНСТАНТЫ п.5)
+PANEL_PHASES = 3 # R1: 1 или 3 фазы щита
+
+def _validate():
+    if not isinstance(INPUT_DATA, list) or not INPUT_DATA:
+        raise ValueError("INPUT_DATA: пусто или не список")
+    for l in INPUT_DATA:
+        for k in ("id","I","L","cos_phi","r0","x0","U","dU_limit","is_3phase"):
+            if k not in l: raise ValueError(f"линия {l.get('id','?')}: нет ключа {k}")
+        for k in ("I","L","cos_phi","r0","x0","U","dU_limit"):
+            v=l[k]
+            if isinstance(v,str) or v<0: raise ValueError(f"линия {l['id']}: {k}={v!r}")
+
+# ============ БЛОК 1. РАСЧЁТ ΔU (все линии) ============
+def calc_dU(line):
+    I=line["I"]; L=line["L"]/1000.0; c=line["cos_phi"]
+    s=math.sqrt(max(0,1-c**2)); r0t=line["r0"]*(1+0.004*(T_CABLE-20)); x0=line["x0"]; U=line["U"]
+    dU=(math.sqrt(3)*I*L*(r0t*c+x0*s)) if line["is_3phase"] else 2*I*L*(r0t*c+x0*s)
+    p=dU/U*100
+    return {"id":line["id"],"dU_V":round(dU,2),"dU_pct":round(p,2),
+        "limit_pct":line["dU_limit"],"status":"✅" if p<=line["dU_limit"] else "⚠️ ПРЕВЫШЕНИЕ"}
+
+dU_results=[calc_dU(l) for l in LINE_DATA]
+
+# ============ БЛОК 2. БАЛАНСИРОВКА (A–F) ============
+def calc_imbalance(ph):
+    if not ph or sum(ph)==0: return 100.0
+    a=sum(ph)/3.0
+    return (max(ph)-min(ph))/a*100.0 if a else 0.0
+
+def calc_I_N(ph):
+    a,b,c=ph
+    return math.sqrt(max(0,a*a+b*b+c*c-a*b-b*c-a*c))
+
+total_1ph_I=sum(l['I'] for l in INPUT_DATA if not l['is_3phase'])
+total_3ph_I=sum(l['I'] for l in INPUT_DATA if l['is_3phase'])
+I_avg=(total_1ph_I+total_3ph_I)/3.0
+
+dominants=[]
+for line in INPUT_DATA:
+    if line['is_3phase']: continue
+    I=line['I']
+    line['dom_type']=('D-1' if I>=0.30*total_1ph_I else 'D-2' if I>I_avg*1.15 else 'D-3' if I>(total_1ph_I-I)/2 else None)
+    if line.get('dom_type'): dominants.append(line)
+
+def strategy_A(lines):
+    ls=sorted([l for l in lines if not l['is_3phase']],key=lambda x:-x['I'])
+    ph=[0.0,0.0,0.0]; asg={}
+    for l in ls:
+        v=[i for i in range(3) if i not in l.get('phase_ban',[])] or [0,1,2]
+        t=(l['phase_priority']-1) if l.get('phase_priority',0)>0 and (l['phase_priority']-1) in v else min(v,key=lambda i:ph[i])
+        ph[t]+=l['I']; asg[l['id']]=t+1
+    return asg,ph
+
+def strategy_B(lines,dom):
+    asg={dom['id']:1}; ph=[dom['I'],0.0,0.0]
+    for l in sorted([x for x in lines if not x['is_3phase'] and x['id']!=dom['id']],key=lambda x:-x['I']):
+        v=[i for i in range(3) if i not in l.get('phase_ban',[])] or [0,1,2]
+        t=min(v,key=lambda i:ph[i]); ph[t]+=l['I']; asg[l['id']]=t+1
+    return asg,ph
+
+def strategy_C(lines,doms):
+    asg={}; ph=[0.0,0.0,0.0]
+    for i,d in enumerate(sorted(doms,key=lambda x:-x['I'])[:3]): asg[d['id']]=i+1; ph[i]=d['I']
+    for l in sorted([x for x in lines if not x['is_3phase'] and x['id'] not in asg],key=lambda x:-x['I']):
+        v=[i for i in range(3) if i not in l.get('phase_ban',[])] or [0,1,2]
+        t=min(v,key=lambda i:ph[i]); ph[t]+=l['I']; asg[l['id']]=t+1
+    return asg,ph
+
+def refine_DE(asg,ld,max_iter=500):
+    ph=[0.0,0.0,0.0]
+    for lid,p in asg.items():
+        if not ld[lid]['is_3phase']: ph[p-1]+=ld[lid]['I']
+    imp=True; it=0
+    while imp and it<max_iter:
+        imp=False; it+=1; cur=calc_imbalance(ph)
+        if cur<=15.0: break
+        mx=ph.index(max(ph)); mn=ph.index(min(ph))
+        for lid in sorted([i for i,p in asg.items() if p==mx+1 and not ld[i]['is_3phase'] and ld[i]['I']<=(max(ph)-min(ph))/2 and mn not in ld[i].get('phase_ban',[])],key=lambda x:-ld[x]['I']):
+            n=ph[:]; n[mx]-=ld[lid]['I']; n[mn]+=ld[lid]['I']
+            if calc_imbalance(n)<cur: asg[lid]=mn+1; ph=n; imp=True; break
+        if not imp:
+            for a in asg:
+                if ld[a]['is_3phase']: continue
+                for b in asg:
+                    if ld[b]['is_3phase'] or a==b: continue
+                    pa,pb=asg[a]-1,asg[b]-1
+                    if pa==pb or pb in ld[a].get('phase_ban',[]) or pa in ld[b].get('phase_ban',[]): continue
+                    n=ph[:]; n[pa]=n[pa]-ld[a]['I']+ld[b]['I']; n[pb]=n[pb]-ld[b]['I']+ld[a]['I']
+                    if calc_imbalance(n)<cur: asg[a],asg[b]=pb+1,pa+1; ph=n; imp=True; break
+            if imp: break
+    return asg,ph,it
+
+# ============ БЛОК 3. ОРКЕСТРАЦИЯ (R1: режим 1ф) ============
+_validate()
+ld={l['id']:l for l in INPUT_DATA}
+if PANEL_PHASES==1:
+    strategy_name="N/A (1ф)"; asg={l['id']:1 for l in INPUT_DATA}
+    ph=[total_1ph_I,0.0,0.0]; it=0
+else:
+    if len(dominants)==0: asg,ph=strategy_A(INPUT_DATA); strategy_name="A"
+    elif len(dominants)==1: asg,ph=strategy_B(INPUT_DATA,dominants[0]); strategy_name="B"
+    elif len(dominants)<=3: asg,ph=strategy_C(INPUT_DATA,dominants); strategy_name="C"
+    else: asg,ph=strategy_A(INPUT_DATA); strategy_name="A (особый случай >3 доминант)"
+    asg,ph,it=refine_DE(asg,ld)
+
+fin=[p+total_3ph_I/3.0 for p in ph]
+for l in INPUT_DATA:
+    if l['is_3phase']: asg[l['id']]="3P"
+
+# ============ БЛОК 4. ФИНАЛЬНЫЕ ПРОВЕРКИ И ВЫВОД (R2: стык ВРУ) ============
+imb=calc_imbalance(fin); IN=calc_I_N(fin)
+st="✅ ≤15%" if imb<=15.0 else "⚠️ >15%"
+if any(p>I_NOM_VRU for p in fin): st+=" | ⚠️ ПЕРЕГРУЗ ФАЗЫ (I > I_ном ВРУ)"
+warn=[r for r in dU_results if "⚠️" in r["status"]]
+
+print("JSON_RESULT:", json.dumps({"strategy":strategy_name,
+    "dominants":[{"id":d['id'],"I":d['I'],"type":d.get('dom_type')} for d in dominants],
+    "phases_A":round(fin[0],2),"phases_B":round(fin[1],2),"phases_C":round(fin[2],2),
+    "I_phase_max":round(max(fin),2),"panel_phases":PANEL_PHASES,
+    "I_avg":round(I_avg,2),"imbalance_pct":round(imb,2),"I_N":round(IN,2),
+    "status_balancing":st,"assignment":asg,"refine_iterations":it,
+    "dU_results":dU_results,"dU_warnings_count":len(warn)}, ensure_ascii=False))
